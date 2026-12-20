@@ -22,7 +22,7 @@ import uk.co.bedroomcodestudios.lodestar.data.Store
 import uk.co.bedroomcodestudios.lodestar.ui.*
 
 sealed interface Overlay {
-    data class Nav(val name: String, val lat: Double, val lon: Double, val alt: Double?, val icon: String) : Overlay
+    data class Nav(val name: String, val lat: Double, val lon: Double, val alt: Double?, val icon: String, val photo: String = "") : Overlay
     data class TrailView(val id: String) : Overlay
     data object Game : Overlay
 }
@@ -68,6 +68,7 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         LocationTracker.start(this)
         Heading.start(this)
+        if (Store.settings.value.alertsOn && hasLocation()) ProximityService.start(this)
     }
 
     override fun onStop() {

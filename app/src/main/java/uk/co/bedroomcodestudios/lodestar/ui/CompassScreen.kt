@@ -85,7 +85,7 @@ fun CompassScreen(onNavigate: (Overlay) -> Unit) {
                             Text(selected.name, fontWeight = FontWeight.SemiBold, maxLines = 1)
                             Text("${Geo.formatDistance(d, settings.metric)} · ${b.roundToInt()}°", fontSize = 13.sp, color = dim)
                         }
-                        TextButton(onClick = { onNavigate(Overlay.Nav(selected.name, selected.lat, selected.lon, selected.alt, selected.icon)) }) { Text("Go") }
+                        TextButton(onClick = { onNavigate(Overlay.Nav(selected.name, selected.lat, selected.lon, selected.alt, selected.icon, selected.photo)) }) { Text("Go") }
                     }
                 }
             } else if (pins.isNotEmpty() && here != null) {

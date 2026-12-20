@@ -104,6 +104,7 @@ fun TrailViewScreen(id: String, onClose: () -> Unit, onNavigate: (Overlay) -> Un
             Stat("Descent", Geo.formatAlt(down, settings.metric))
             if (pts.size >= 2) Stat("Time", Geo.formatDuration((pts.last().time - pts.first().time) / 1000.0))
         }
+        ElevationChart(pts, settings.metric)
 
         Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
             if (pts.isEmpty()) {
@@ -229,3 +230,78 @@ fun TrailViewScreen(id: String, onClose: () -> Unit, onNavigate: (Overlay) -> Un
 
 @Suppress("unused")
 private fun Double.sq() = this.pow(2)
+
+/** Height along the trail: distance across, altitude up. Smoothed so GPS jitter doesn't look like hills. */
+@Composable
+private fun ElevationChart(pts: List<TrackPoint>, metric: Boolean) {
+    val series = remember(pts.size, pts.lastOrNull()) {
+        val raw = ArrayList<Pair<Double, Double>>()
+        var d = 0.0
+        for (i in pts.indices) {
+            if (i > 0) d += Geo.distance(pts[i - 1], pts[i])
+            pts[i].alt?.let { raw += d to it }
+        }
+        // 5-point moving average
+        raw.mapIndexed { i, (x, _) ->
+            val from = (i - 2).coerceAtLeast(0)
+            val to = (i + 2).coerceAtMost(raw.size - 1)
+            var sum = 0.0
+            for (k in from..to) sum += raw[k].second
+            x to sum / (to - from + 1)
+        }
+    }
+    val primary = MaterialTheme.colorScheme.primary
+    val dim = MaterialTheme.colorScheme.onSurfaceVariant
+    val paint = remember { Paint().apply { isAntiAlias = true } }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).height(118.dp)
+    ) {
+        if (series.size < 2 || series.last().first < 1.0) {
+            Box(contentAlignment = Alignment.Center) {
+                Text("Elevation chart appears once there's height data", fontSize = 13.sp, color = dim)
+            }
+            return@Surface
+        }
+        val minA = series.minOf { it.second }
+        val maxA = series.maxOf { it.second }
+        val total = series.last().first
+        Canvas(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)) {
+            val labelW = 52.dp.toPx()
+            val left = labelW
+            val w = size.width - left
+            val top = 4.dp.toPx()
+            val bottom = size.height - 14.dp.toPx()
+            val h = bottom - top
+            // keep flat walks looking flat: at least 20 m of vertical range
+            val range = max(maxA - minA, 20.0)
+            val base = minA - (range - (maxA - minA)) / 2
+            fun x(d: Double) = left + (d / total * w).toFloat()
+            fun y(a: Double) = bottom - ((a - base) / range * h).toFloat()
+
+            val line = Path()
+            val fill = Path()
+            series.forEachIndexed { i, (d, a) ->
+                if (i == 0) { line.moveTo(x(d), y(a)); fill.moveTo(x(d), bottom); fill.lineTo(x(d), y(a)) }
+                else { line.lineTo(x(d), y(a)); fill.lineTo(x(d), y(a)) }
+            }
+            fill.lineTo(x(series.last().first), bottom)
+            fill.close()
+            drawPath(fill, primary.copy(alpha = 0.22f))
+            drawPath(line, primary, style = Stroke(2.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+            drawLine(dim.copy(alpha = 0.4f), Offset(left, bottom), Offset(size.width, bottom), 1.dp.toPx())
+
+            paint.textSize = 11.sp.toPx()
+            paint.color = dim.toArgb()
+            paint.textAlign = Paint.Align.LEFT
+            val nc = drawContext.canvas.nativeCanvas
+            nc.drawText(Geo.formatAlt(maxA, metric), 0f, y(maxA) + 4.dp.toPx(), paint)
+            nc.drawText(Geo.formatAlt(minA, metric), 0f, y(minA), paint)
+            nc.drawText("0", left, size.height, paint)
+            paint.textAlign = Paint.Align.RIGHT
+            nc.drawText(Geo.formatDistance(total, metric), size.width, size.height, paint)
+        }
+    }
+}

@@ -1,6 +1,9 @@
 package uk.co.bedroomcodestudios.lodestar.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -58,13 +61,19 @@ fun NavigateScreen(t: Overlay.Nav, onClose: () -> Unit) {
     val aligned = bearing != null && abs(rel) < 10f && !arrived
 
     LaunchedEffect(aligned) { if (aligned && settings.haptics) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+    var viewing by remember { mutableStateOf(false) }
+    if (viewing && t.photo.isNotBlank()) PhotoViewer(t.photo) { viewing = false }
     LaunchedEffect(arrived) { if (arrived && settings.haptics) haptic.performHapticFeedback(HapticFeedbackType.LongPress) }
 
     Column(
         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).systemBarsPadding().padding(horizontal = 20.dp, vertical = 8.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(pinIcon(t.icon), null, tint = MaterialTheme.colorScheme.primary)
+            if (t.photo.isNotBlank()) {
+                Box(Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceVariant).clickable { viewing = true }) {
+                    PinPhoto(t.photo, 200, Modifier.fillMaxSize())
+                }
+            } else Icon(pinIcon(t.icon), null, tint = MaterialTheme.colorScheme.primary)
             Spacer(Modifier.width(10.dp))
             Text(t.name, fontSize = 24.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Stop navigating") }
@@ -88,7 +97,12 @@ fun NavigateScreen(t: Overlay.Nav, onClose: () -> Unit) {
                     Text("Step outside or near a window for the quickest fix.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 arrived -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(Icons.Filled.Flag, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(110.dp))
+                    if (t.photo.isNotBlank()) {
+                        Box(Modifier.fillMaxWidth().height(220.dp).clip(RoundedCornerShape(18.dp)).clickable { viewing = true }) {
+                            PinPhoto(t.photo, 1000, Modifier.fillMaxSize())
+                        }
+                        Spacer(Modifier.height(14.dp))
+                    } else Icon(Icons.Filled.Flag, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(110.dp))
                     Text("You're here", fontSize = 30.sp, fontWeight = FontWeight.Bold)
                     Text("Within GPS accuracy of ${t.name}", color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
                 }

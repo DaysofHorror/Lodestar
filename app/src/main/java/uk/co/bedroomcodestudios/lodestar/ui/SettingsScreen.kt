@@ -1,5 +1,10 @@
 package uk.co.bedroomcodestudios.lodestar.ui
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -17,14 +22,36 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import uk.co.bedroomcodestudios.lodestar.ProximityService
+import uk.co.bedroomcodestudios.lodestar.util.Geo
+import uk.co.bedroomcodestudios.lodestar.util.Updates
 import uk.co.bedroomcodestudios.lodestar.data.Store
 import uk.co.bedroomcodestudios.lodestar.util.Gpx
 
 @Composable
 fun SettingsScreen(onGame: () -> Unit) {
     val s by Store.settings.collectAsState()
+    val pins by Store.pins.collectAsState()
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var checking by remember { mutableStateOf(false) }
+    var update by remember { mutableStateOf<Updates.Result.Available?>(null) }
+
+    fun turnAlertsOn() {
+        Store.updateSettings { it.copy(alertsOn = true) }
+        ProximityService.start(ctx)
+        val n = Store.pins.value.count { it.alert }
+        ctx.toast(if (n == 0) "Alerts on — now tick \"Alert me when I'm near\" on a pin" else "Watching $n pins")
+    }
+    val notifPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (!granted) ctx.toast("Without notifications you'll still get the buzz")
+        turnAlertsOn()
+    }
 
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) try {
@@ -69,6 +96,36 @@ fun SettingsScreen(onGame: () -> Unit) {
         ToggleRow(Icons.Filled.LightMode, "Keep screen on", "While navigating or following a trail", s.keepScreenOn) { v -> Store.updateSettings { it.copy(keepScreenOn = v) } }
         ToggleRow(Icons.Filled.Vibration, "Haptics", "Buzz when you face the right way and when you arrive", s.haptics) { v -> Store.updateSettings { it.copy(haptics = v) } }
 
+        Section("Proximity alerts")
+        ToggleRow(
+            Icons.Filled.NotificationsActive, "Alert when near a pin",
+            "Buzzes as you get close to pins marked for alerts · ${pins.count { it.alert }} marked · uses some battery",
+            s.alertsOn
+        ) { v ->
+            if (!v) {
+                Store.updateSettings { it.copy(alertsOn = false) }
+                ProximityService.stop(ctx)
+            } else if (Build.VERSION.SDK_INT >= 33 &&
+                ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                notifPerm.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } else turnAlertsOn()
+        }
+        Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                Text("Alert distance", fontWeight = FontWeight.Medium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
+                    listOf(50, 100, 250, 500).forEach { r ->
+                        FilterChip(
+                            selected = s.alertRadius == r,
+                            onClick = { Store.updateSettings { it.copy(alertRadius = r) } },
+                            label = { Text(Geo.formatDistance(r.toDouble(), s.metric)) }
+                        )
+                    }
+                }
+            }
+        }
+
         Section("Play")
         ActionRow(Icons.Filled.SportsEsports, "Game Mode", "Guess a pin's direction and get scored · best ${s.gameBest}", onGame)
 
@@ -77,22 +134,66 @@ fun SettingsScreen(onGame: () -> Unit) {
         ActionRow(Icons.Filled.Download, "Restore or import", "A Lodestar backup, or a GPX file from another app or GPS device") { importLauncher.launch(arrayOf("*/*")) }
         ActionRow(Icons.Filled.IosShare, "Export pins as GPX", "Open them in other mapping apps") { gpxAllLauncher.launch("lodestar-pins.gpx") }
 
+        Section("Updates")
+        ActionRow(
+            Icons.Filled.SystemUpdate,
+            if (checking) "Checking…" else "Check for updates",
+            "You have build ${Updates.installedBuild(ctx)} · asks GitHub, needs Wi-Fi or data"
+        ) {
+            if (!checking) {
+                checking = true
+                scope.launch {
+                    val r = withContext(Dispatchers.IO) { Updates.check(ctx) }
+                    checking = false
+                    when (r) {
+                        is Updates.Result.Available -> update = r
+                        Updates.Result.UpToDate -> ctx.toast("You're on the latest build")
+                        is Updates.Result.Failed -> ctx.toast(r.why)
+                    }
+                }
+            }
+        }
+
         Section("About")
         Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
             Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                 LodestarMark(Modifier.size(36.dp))
                 Spacer(Modifier.width(14.dp))
                 Column {
-                    Text("Lodestar 1.0", fontWeight = FontWeight.SemiBold)
+                    Text("Lodestar ${Updates.installedName(ctx)}", fontWeight = FontWeight.SemiBold)
                     Text("Bedroom Code Studios", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                     Text(
-                        "Runs on your phone's GPS and compass only. No account, no ads, no trackers, and nothing leaves your phone unless you share or back it up.",
+                        "Runs on your phone's GPS and compass only. No account, no ads, no trackers. It only goes online when you tap Check for updates, and nothing leaves your phone unless you share or back it up.",
                         color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp)
                     )
                 }
             }
         }
         Spacer(Modifier.height(20.dp))
+    }
+
+    update?.let { u ->
+        AlertDialog(
+            onDismissRequest = { update = null },
+            title = { Text("Update available") },
+            text = {
+                Text(
+                    "Build ${u.build} is ready (you have build ${Updates.installedBuild(ctx)}). " +
+                        "Download it, then open the file to install over this version. Your pins and trails stay put."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    update = null
+                    try {
+                        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u.url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    } catch (_: Exception) {
+                        ctx.toast("No browser found")
+                    }
+                }) { Text("Download") }
+            },
+            dismissButton = { TextButton(onClick = { update = null }) { Text("Later") } }
+        )
     }
 }
 

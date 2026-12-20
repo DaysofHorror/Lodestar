@@ -1,6 +1,10 @@
 package uk.co.bedroomcodestudios.lodestar.ui
 
 import android.location.Location
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -19,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -28,9 +33,14 @@ import androidx.compose.ui.unit.sp
 import uk.co.bedroomcodestudios.lodestar.Heading
 import uk.co.bedroomcodestudios.lodestar.LocationTracker
 import uk.co.bedroomcodestudios.lodestar.Overlay
+import uk.co.bedroomcodestudios.lodestar.ProximityService
 import uk.co.bedroomcodestudios.lodestar.data.Pin
 import uk.co.bedroomcodestudios.lodestar.data.Store
 import uk.co.bedroomcodestudios.lodestar.util.Geo
+import uk.co.bedroomcodestudios.lodestar.util.Photos
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 @Composable
@@ -111,7 +121,7 @@ fun PinsScreen(onNavigate: (Overlay) -> Unit) {
                     )
                     items(sorted, key = { it.id }) { p ->
                         PinRow(p, here, heading, settings.metric,
-                            onClick = { onNavigate(Overlay.Nav(p.name, p.lat, p.lon, p.alt, p.icon)) },
+                            onClick = { onNavigate(Overlay.Nav(p.name, p.lat, p.lon, p.alt, p.icon, p.photo)) },
                             onMore = { editing = p })
                     }
                 }
@@ -153,8 +163,11 @@ fun PinsScreen(onNavigate: (Overlay) -> Unit) {
             isNew = pins.none { it.id == p.id },
             groups = groups,
             onDismiss = { editing = null },
-            onSave = { Store.upsertPin(it); editing = null },
-            onDelete = { Store.deletePin(p.id); editing = null; ctx.toast("Pin deleted") }
+            onSave = {
+                Store.upsertPin(it); editing = null
+                if (Store.settings.value.alertsOn) ProximityService.start(ctx)
+            },
+            onDelete = { Photos.delete(ctx, p.photo); Store.deletePin(p.id); editing = null; ctx.toast("Pin deleted") }
         )
     }
     if (showCoords) CoordsDialog(
@@ -201,11 +214,18 @@ fun PinRow(p: Pin, here: Location?, heading: Float, metric: Boolean, onClick: ()
             Box(
                 Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center
-            ) { Icon(pinIcon(p.icon), null, tint = MaterialTheme.colorScheme.onSurface) }
+            ) {
+                Icon(pinIcon(p.icon), null, tint = MaterialTheme.colorScheme.onSurface)
+                if (p.photo.isNotBlank()) PinPhoto(p.photo, 160, Modifier.fillMaxSize())
+            }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(p.name, fontSize = 17.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    if (p.alert) {
+                        Spacer(Modifier.width(4.dp))
+                        Icon(Icons.Filled.NotificationsActive, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(15.dp))
+                    }
                     if (p.favorite) {
                         Spacer(Modifier.width(4.dp))
                         Icon(Icons.Filled.Star, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
@@ -236,14 +256,66 @@ fun PinEditDialog(pin: Pin, isNew: Boolean, groups: List<String>, onDismiss: () 
     var icon by remember { mutableStateOf(pin.icon) }
     var fav by remember { mutableStateOf(pin.favorite) }
     var note by remember { mutableStateOf(pin.note) }
+    var photo by remember { mutableStateOf(pin.photo) }
+    var alert by remember { mutableStateOf(pin.alert) }
+    var created by remember { mutableStateOf(listOf<String>()) }
+    var shotUri by remember { mutableStateOf<Uri?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var viewing by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val settings by Store.settings.collectAsState()
+
+    fun take(src: Uri) {
+        busy = true
+        scope.launch {
+            val name = withContext(Dispatchers.IO) { Photos.save(ctx, src, pin.id) }
+            busy = false
+            if (name == null) ctx.toast("That picture couldn't be saved")
+            else { created = created + name; photo = name }
+        }
+    }
+    val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val u = shotUri
+        if (ok && u != null) take(u)
+    }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) take(uri)
+    }
+    // Photos taken in this dialog but not kept are tidied away.
+    val cancel = {
+        created.filter { it != pin.photo }.forEach { Photos.delete(ctx, it) }
+        onDismiss()
+    }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = cancel,
         title = { Text(if (isNew) "Save pin" else "Edit pin") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (photo.isNotBlank()) {
+                    Box(
+                        Modifier.fillMaxWidth().height(170.dp).clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant).clickable { viewing = true }
+                    ) { PinPhoto(photo, 900, Modifier.fillMaxSize()) }
+                }
+                Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(enabled = !busy, onClick = {
+                        try {
+                            val u = Photos.cameraTarget(ctx)
+                            shotUri = u
+                            camera.launch(u)
+                        } catch (_: Exception) {
+                            ctx.toast("Couldn't open the camera")
+                        }
+                    }) { Icon(Icons.Filled.PhotoCamera, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text(if (photo.isBlank()) "Take photo" else "Retake") }
+                    TextButton(enabled = !busy, onClick = {
+                        picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    }) { Icon(Icons.Filled.Image, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Gallery") }
+                    if (photo.isNotBlank()) TextButton(enabled = !busy, onClick = { photo = "" }) { Text("Remove", color = MaterialTheme.colorScheme.error) }
+                    if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                }
                 OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(group, { group = it }, label = { Text("Group (e.g. Barcelona trip)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 if (groups.isNotEmpty()) {
@@ -273,6 +345,17 @@ fun PinEditDialog(pin: Pin, isNew: Boolean, groups: List<String>, onDismiss: () 
                     Checkbox(fav, { fav = it })
                     Text("Favourite — show at the top")
                 }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(alert, { alert = it })
+                    Column {
+                        Text("Alert me when I'm near")
+                        Text(
+                            if (settings.alertsOn) "Buzzes within ${Geo.formatDistance(settings.alertRadius.toDouble(), settings.metric)}"
+                            else "Turn on Proximity alerts in Settings",
+                            fontSize = 12.sp, color = if (settings.alertsOn) MaterialTheme.colorScheme.onSurfaceVariant else Amber
+                        )
+                    }
+                }
                 OutlinedTextField(note, { note = it }, label = { Text("Note (room number, parking level…)") }, modifier = Modifier.fillMaxWidth())
                 Text(Geo.formatCoords(pin.lat, pin.lon), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 pin.accuracy?.let {
@@ -295,22 +378,24 @@ fun PinEditDialog(pin: Pin, isNew: Boolean, groups: List<String>, onDismiss: () 
         },
         confirmButton = {
             TextButton(onClick = {
-                onSave(pin.copy(name = name.trim().ifBlank { "Pin" }, group = group.trim(), icon = icon, favorite = fav, note = note.trim()))
+                (created + pin.photo).filter { it.isNotBlank() && it != photo }.distinct().forEach { Photos.delete(ctx, it) }
+                onSave(pin.copy(name = name.trim().ifBlank { "Pin" }, group = group.trim(), icon = icon, favorite = fav, note = note.trim(), photo = photo, alert = alert))
             }) { Text("Save") }
         },
         dismissButton = {
             Row {
                 if (!isNew) TextButton(onClick = { confirmDelete = true }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
-                TextButton(onClick = onDismiss) { Text("Cancel") }
+                TextButton(onClick = cancel) { Text("Cancel") }
             }
         }
     )
+    if (viewing && photo.isNotBlank()) PhotoViewer(photo) { viewing = false }
     if (confirmDelete) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
             title = { Text("Delete ${pin.name}?") },
             text = { Text("This pin will be removed. This can't be undone.") },
-            confirmButton = { TextButton(onClick = { confirmDelete = false; onDelete() }) { Text("Delete", color = MaterialTheme.colorScheme.error) } },
+            confirmButton = { TextButton(onClick = { confirmDelete = false; created.forEach { Photos.delete(ctx, it) }; onDelete() }) { Text("Delete", color = MaterialTheme.colorScheme.error) } },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Keep") } }
         )
     }

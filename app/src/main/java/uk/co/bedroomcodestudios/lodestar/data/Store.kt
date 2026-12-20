@@ -21,7 +21,11 @@ data class Pin(
     val group: String,
     val favorite: Boolean,
     val created: Long,
-    val note: String = ""
+    val note: String = "",
+    /** File name of the pin's photo in filesDir/photos, or "" for none */
+    val photo: String = "",
+    /** Buzz when you come within the alert radius */
+    val alert: Boolean = false
 )
 
 data class TrackPoint(val lat: Double, val lon: Double, val alt: Double?, val time: Long)
@@ -34,7 +38,9 @@ data class Settings(
     val amoled: Boolean = false,
     val keepScreenOn: Boolean = true,
     val haptics: Boolean = true,
-    val gameBest: Int = 0
+    val gameBest: Int = 0,
+    val alertsOn: Boolean = false,
+    val alertRadius: Int = 100
 )
 
 object Store {
@@ -181,6 +187,7 @@ object Store {
         put("settings", JSONObject().apply {
             put("metric", s.metric); put("night", s.nightMode); put("amoled", s.amoled)
             put("screenOn", s.keepScreenOn); put("haptics", s.haptics); put("best", s.gameBest)
+            put("alertsOn", s.alertsOn); put("alertRadius", s.alertRadius)
         })
         put("lastGroup", lastGroup)
     }
@@ -201,7 +208,9 @@ object Store {
                     amoled = s.optBoolean("amoled"),
                     keepScreenOn = s.optBoolean("screenOn", true),
                     haptics = s.optBoolean("haptics", true),
-                    gameBest = s.optInt("best")
+                    gameBest = s.optInt("best"),
+                    alertsOn = s.optBoolean("alertsOn"),
+                    alertRadius = s.optInt("alertRadius", 100)
                 )
             }
             lastGroup = o.optString("lastGroup", "")
@@ -227,6 +236,8 @@ object Store {
         p.accuracy?.let { put("acc", it.toDouble()) }
         put("icon", p.icon); put("group", p.group); put("fav", p.favorite)
         put("created", p.created); put("note", p.note)
+        if (p.photo.isNotBlank()) put("photo", p.photo)
+        put("alert", p.alert)
     }
 
     private fun pinFrom(o: JSONObject) = Pin(
@@ -240,7 +251,9 @@ object Store {
         group = o.optString("group", ""),
         favorite = o.optBoolean("fav"),
         created = o.optLong("created"),
-        note = o.optString("note", "")
+        note = o.optString("note", ""),
+        photo = o.optString("photo", ""),
+        alert = o.optBoolean("alert")
     )
 
     private fun trailJson(t: Trail) = JSONObject().apply {
