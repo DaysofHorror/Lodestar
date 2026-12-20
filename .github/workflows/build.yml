@@ -1,0 +1,63 @@
+name: Build Lodestar APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+
+      - name: Signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > app/lodestar.keystore
+          else
+            keytool -genkeypair -keystore app/lodestar.keystore -alias lodestar -keyalg RSA -keysize 2048 -validity 10000 -storepass lodestar123 -keypass lodestar123 -dname "CN=Bedroom Code Studios, O=Bedroom Code Studios, C=GB"
+          fi
+
+      - name: Build release APK
+        run: |
+          set -o pipefail
+          gradle assembleRelease --no-daemon 2>&1 | tee build.log
+
+      - name: Publish to "latest" release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk Lodestar.apk
+          gh release delete latest --cleanup-tag -y || true
+          gh release create latest Lodestar.apk \
+            --title "Lodestar (latest build)" \
+            --notes "Built from ${GITHUB_SHA::7}. Download Lodestar.apk on your phone and install." \
+            --latest
+
+      - name: Report build errors
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          {
+            echo '```'
+            grep -E "^e: |error:|What went wrong|Could not|> " build.log | head -120 || true
+            echo '```'
+          } > errors.md
+          gh issue create --title "Build failed ${GITHUB_SHA::7}" --body-file errors.md
